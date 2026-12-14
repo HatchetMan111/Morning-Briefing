@@ -6,6 +6,7 @@ Flow:
 3. Niedrigster Preis <= threshold -> Alert + Preis-Update in DB
 4. Preis-Historie fuer Trend-Analyse
 """
+import html
 import os
 import re
 
@@ -92,11 +93,14 @@ def format_price_alert(triggered: list[dict]) -> str:
         w = t["watch"]
         m = t["match"]
         lines.append(
-            f"📉 \"{w['query']}\" für {m['price']:.2f} EUR "
+            f"📉 \"{html.escape(w['query'])}\" für {m['price']:.2f} EUR "
             f"(Limit: {w['threshold']:.0f} EUR)"
         )
         if m["url"]:
-            lines.append(f"   <a href='{m['url']}'>{m['title'][:80]}</a>")
+            lines.append(
+                f"   <a href='{html.escape(m['url'], quote=True)}'>"
+                f"{html.escape(m['title'][:80])}</a>"
+            )
     return "\n".join(lines)
 
 

@@ -37,7 +37,8 @@ def fetch(cfg: dict) -> dict:
             dt = datetime.datetime.fromisoformat(event["date"])
         except (KeyError, ValueError):
             continue
-        if dt.date() != now.date():
+        dt_local = dt.astimezone(tz) if dt.tzinfo else dt.replace(tzinfo=tz)
+        if dt_local.date() != now.date():  # nicht UTC-Datum mit Lokalzeit mischen
             continue
         country = event.get("country", "")
         if country not in countries:
@@ -52,7 +53,7 @@ def fetch(cfg: dict) -> dict:
             extras.append(f"Prog: {event['forecast']}")
         if event.get("previous"):
             extras.append(f"zuvor: {event['previous']}")
-        line = f"{dt.astimezone(tz):%H:%M} {flag} {event.get('title', '')}"
+        line = f"{dt_local:%H:%M} {flag} {event.get('title', '')}"
         if extras:
             line += f" ({', '.join(extras)})"
         lines.append(line)

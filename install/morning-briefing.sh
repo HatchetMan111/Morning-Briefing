@@ -178,6 +178,9 @@ fi
 # ============================================================================
 if [ -n "$EXISTING_CT" ]; then
   msg_info "CT '${CT_NAME}' existiert bereits (ID ${EXISTING_CT}) – Update-Modus"
+  # UI-gepflegte config.yaml/.env sichern – git reset/tar wuerden sie sonst
+  # mit dem Repo-Stand ueberschreiben (Datenverlust!)
+  run pct exec "$EXISTING_CT" -- bash -ec "cd '$APP_DIR' && cp -f config.yaml config.yaml.pre-update 2>/dev/null || true; cp -f .env .env.pre-update 2>/dev/null || true"
   if [ -n "$LOCAL_SOURCE" ]; then
     tar -C "$LOCAL_SOURCE" --exclude=.git --exclude=node_modules --exclude=data \
         --exclude=__pycache__ --exclude=.venv -czf - . \
@@ -185,6 +188,7 @@ if [ -n "$EXISTING_CT" ]; then
   else
     pct exec "$EXISTING_CT" -- bash -ec "cd '$APP_DIR' && git fetch --all && git reset --hard origin/main"
   fi
+  run pct exec "$EXISTING_CT" -- bash -ec "cd '$APP_DIR' && ([ -f config.yaml.pre-update ] && mv config.yaml.pre-update config.yaml || true); ([ -f .env.pre-update ] && mv .env.pre-update .env || true)"
   run pct exec "$EXISTING_CT" -- bash -ec "'$APP_DIR/venv/bin/pip' install -q -r '$APP_DIR/requirements.txt' -r '$APP_DIR/requirements-server.txt'"
   run pct exec "$EXISTING_CT" -- bash -ec "sed 's/__PORT__/$APP_PORT/' '$APP_DIR/systemd/morning-briefing.service' > /etc/systemd/system/morning-briefing.service && systemctl daemon-reload && systemctl restart morning-briefing"
   sleep 5

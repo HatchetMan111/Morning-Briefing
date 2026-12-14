@@ -8,7 +8,7 @@ import os
 
 import requests
 
-from briefing.sources._util import UA
+from briefing.sources._util import UA, item as mk_item
 
 API_URL = "https://creativecommons.tankerkoenig.de/json/list.php"
 
@@ -94,15 +94,14 @@ def fetch(cfg: dict) -> dict:
                 f"{dist:.1f} km)"
             )
             lines.append(line)
-            items.append(
-                {
-                    "title": f"{label} {price:.3f} € – {brand}",
-                    "url": "",
-                    "source": "tankerkoenig",
-                    "summary": f"📍 {street}, {place} · {dist:.1f} km · offen",
-                    "score": 90,
-                }
-            )
+            # mk_item setzt eine stabile "id" – ohne sie crashte
+            # db.mark_seen() (KeyError) und der ganze Lauf fiel aus.
+            items.append(mk_item(
+                title=f"{label} {price:.3f} € – {brand}",
+                url="",
+                source="tankerkoenig",
+                summary=f"📍 {street}, {place} · {dist:.1f} km · offen",
+            ))
 
     return {
         "key": "fuel_prices",

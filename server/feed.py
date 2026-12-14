@@ -3,6 +3,7 @@ import datetime
 import html
 import pathlib
 from xml.etree import ElementTree as ET
+from zoneinfo import ZoneInfo
 
 from briefing.main import collect_briefings, load_briefing
 
@@ -32,8 +33,19 @@ def _section_to_html(section: dict) -> str:
     return "\n".join(parts)
 
 
-def generate_feed(base_url: str = "") -> str:
-    """RSS 2.0 XML aus den letzten 10 Briefings generieren."""
+def _filtered_sections(data: dict, min_score: float = 0, sections=None) -> list[dict]:
+    out = []
+    for sec in data.get("sections", []):
+        if sections and sec.get("key") not in sections:
+            continue
+        items = [it for it in sec.get("items", []) if it.get("score", 0) >= min_score]
+        out.append({**sec, "items": items})
+    return out
+
+
+def generate_feed(base_url: str = "", min_score: float = 0, sections=None) -> str:
+    """RSS 2.0 XML aus den letzten 10 Briefings generieren.
+    Optional gefiltert (min_score / sections als Key-Liste)."""
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
     ET.SubElement(channel, "title").text = "Morning Briefing – Creglingen & Welt"
@@ -55,7 +67,7 @@ def generate_feed(base_url: str = "") -> str:
 
         # Inhalt als HTML
         html_parts = []
-        for section in data.get("sections", []):
+        for section in _filtered_sections(data, min_score, sections):
             html_parts.append(_section_to_html(section))
         description = "\n".join(html_parts)
         ET.SubElement(xitem, "description").text = description
@@ -63,6 +75,8 @@ def generate_feed(base_url: str = "") -> str:
         # Datum
         try:
             dt = datetime.datetime.fromisoformat(data.get("generated_at", ""))
+            if dt.tzinfo is None:  # naive Ortszeit (Europe/Berlin) annehmen
+                dt = dt.replace(tzinfo=ZoneInfo("Europe/Berlin"))
             dt_utc = dt.astimezone(datetime.timezone.utc)
             ET.SubElement(xitem, "pubDate").text = dt_utc.strftime(
                 "%a, %d %b %Y %H:%M:%S +0000"
@@ -73,3 +87,31 @@ def generate_feed(base_url: str = "") -> str:
         ET.SubElement(xitem, "guid").text = f"morning-briefing-{date_str}"
 
     return ET.tostring(rss, encoding="unicode", xml_declaration=False)
+
+def generate_json_feed(base_url: str = "", min_score: float = 0, sections=None) -> dict:
+    """JSON Feed 1.1 aus den letzten 10 Briefings (optional gefiltert)."""
+    feed = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": "Morning Briefing – Creglingen & Welt",
+        "home_page_url": base_url or "http://localhost:8080",
+        "feed_url": f"{base_url}/feed.json" if base_url else "/feed.json",
+        "language": "de-DE",
+        "items": [],
+    }
+    for date_str in collect_briefings()[:10]:
+        data = load_briefing(date_str)
+        if not data:
+            continue
+        html_parts = [
+            _section_to_html(s) for s in _filtered_sections(data, min_score, sections)
+        ]
+        entry = {
+            "id": f"morning-briefing-{date_str}",
+            "url": f"{base_url}/api/briefings/{date_str}" if base_url else f"/api/briefings/{date_str}",
+            "title": f"Morning Briefing – {date_str}",
+            "content_html": "\n".join(html_parts),
+        }
+        if data.get("generated_at"):
+            entry["date_published"] = data["generated_at"]
+        feed["items"].append(entry)
+    return feed

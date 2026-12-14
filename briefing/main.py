@@ -6,6 +6,7 @@ JSON unter data/briefings/<date>.json – Basis fuer CLI, Telegram und Web-UI.
 import datetime
 import json
 import pathlib
+import re
 import traceback
 
 import yaml
@@ -14,13 +15,52 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from briefing import db, notify, render, synthesize  # noqa: E402
-from briefing.filters import dedupe, passes_blocklist  # noqa: E402
+from briefing.filters import boost_bonus, dedupe, passes_blocklist  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+# Dateinamen von Briefing-JSONs ("2026-12-12" oder "2026-12-12_09").
+# Alles andere wird ignoriert – schuetzt load_briefing() vor Pfad-Traversal.
+_BRIEFING_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(_\d{2})?$")
+
 
 def load_cfg() -> dict:
-    return yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    """config.yaml laden + optionale DB-Overrides (PATCH /api/settings)
+    darueberlegen – so bleiben Kommentare in der YAML erhalten und
+    Slider-Aenderungen wirken ohne Datei-Umbaucher und ohne Neustart."""
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        cfg = {}
+    try:
+        raw = db.get_kv("settings_override")
+        if raw:
+            override = json.loads(raw)
+            if isinstance(override, dict):
+                _apply_settings_override(cfg, override)
+    except Exception:  # noqa: BLE001 - Overrides duerfen nie alles kippen
+        pass
+    return cfg
+
+
+def _apply_settings_override(cfg: dict, ov: dict):
+    ai = cfg.setdefault("ai", {})
+    for key in ("max_items_per_section", "stored_items_per_section"):
+        if key in ov:
+            ai[key] = ov[key]
+    if isinstance(ov.get("section_limits"), dict):
+        merged = dict(ai.get("section_limits") or {})
+        merged.update(ov["section_limits"])
+        ai["section_limits"] = merged
+    if isinstance(ov.get("modules"), dict):
+        modules = cfg.setdefault("modules", {})
+        for key, enabled in ov["modules"].items():
+            entry = modules.get(key) if isinstance(modules.get(key), dict) else {}
+            entry = {**entry, "enabled": bool(enabled)}
+            modules[key] = entry
+    if isinstance(ov.get("run_times"), list) and ov["run_times"]:
+        run_cfg = cfg.setdefault("run", {})
+        run_cfg["times"] = ov["run_times"]
+        run_cfg.pop("time", None)
 
 
 def _sources() -> dict:
@@ -76,22 +116,176 @@ def collect_briefings() -> list[str]:
     if not b_dir.exists():
         return []
     return sorted(
-        (p.stem for p in b_dir.glob("*.json")),
+        (p.stem for p in b_dir.glob("*.json") if _BRIEFING_RE.match(p.stem)),
         reverse=True,
     )
 
 
 def load_briefing(date_str: str) -> dict | None:
+    """Gespeichertes Briefing laden; korrupte/fehlenende Datei -> None
+    (statt 500er im gesamten Ablauf / Scheduler)."""
+    if not date_str or not _BRIEFING_RE.match(date_str):
+        return None
     path = db.DATA / "briefings" / f"{date_str}.json"
     if not path.exists():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
-def run() -> dict:
+def _section_limit(cfg: dict, sec_key: str) -> int:
+    """Anzahl Items, die ins Briefing (Telegram) gehoeren – pro Sektion
+    ueberschreibbar (ai.section_limits), sonst globaler Default."""
+    ai = cfg.get("ai", {}) or {}
+    limits = ai.get("section_limits") or {}
+    try:
+        return max(0, int(limits.get(sec_key, ai.get("max_items_per_section", 8))))
+    except (TypeError, ValueError):
+        return 8
+
+
+def _stored_limit(cfg: dict, sec_key: str) -> int:
+    """Wie viele Items im JSON gespeichert werden (fuer spaeteres Filtern
+    in der UI – die KI hat sie eh schon bewertet)."""
+    ai = cfg.get("ai", {}) or {}
+    try:
+        stored = int(ai.get("stored_items_per_section", 15))
+    except (TypeError, ValueError):
+        stored = 15
+    return max(stored, _section_limit(cfg, sec_key))
+
+
+def _process_section(sec: dict, cfg: dict, context: str, fb_prompt: str):
+    """Einzelne Sektion: filtern -> KI-Score -> Boost -> sortieren ->
+    auf Anzeige-Limit (Telegram) vs. Speicher-Limit (JSON) schneiden.
+    Liefert (daten_sektion_fuer_UI, telegram_body)."""
+    items = [i for i in sec.get("items", []) if passes_blocklist(i, cfg)]
+    items = dedupe(items)
+    items = db.filter_new(items, sec["key"])
+    stored: list[dict] = []
+    shown: list[dict] = []
+    if items:
+        enriched = synthesize.enrich_items(items, context, fb_prompt, cfg)
+        for it in enriched:
+            bonus = boost_bonus(it, cfg)
+            if bonus:
+                it["ai_score"] = max(0, min(100, int(it.get("ai_score", 50)) + bonus))
+        enriched.sort(key=lambda x: x.get("ai_score", 50), reverse=True)
+        limit = _section_limit(cfg, sec["key"])
+        stored = enriched[:_stored_limit(cfg, sec["key"])]
+        shown = stored[:limit] if limit > 0 else stored
+        # Alles Gespeicherte als gesehen markieren – sonst wuerde die KI
+        # dieselben Items morgen erneut (kostenpflichtig) bewerten.
+        db.mark_seen(stored, sec["key"])
+
+    commentary = ""
+    if (
+        sec.get("comment")
+        and cfg.get("ai", {}).get("commentary", True)
+        and sec.get("lines")
+    ):
+        commentary = synthesize.commentate(sec["title"], sec["lines"], context)
+
+    body = render.section_body(sec, shown, commentary)
+    data_section = {
+        "key": sec["key"],
+        "title": sec["title"],
+        "lines": sec.get("lines", []),
+        "commentary": commentary,
+        "items": [
+            {
+                "title": it.get("title", ""),
+                "url": it.get("url", ""),
+                "summary": it.get("ai_summary") or it.get("summary", ""),
+                "score": it.get("ai_score", 50),
+                "source": it.get("source", ""),
+            }
+            for it in stored
+        ],
+    }
+    return data_section, body
+
+
+def _top_stories(data_sections: list[dict], limit: int = 5) -> list[dict]:
+    all_scored = []
+    seen: set[str] = set()
+    for sec in data_sections:
+        for it in sec.get("items", []):
+            if it.get("score", 0) >= 30:  # Mindestrelevanz
+                key = it.get("url") or it.get("title", "")
+                if key and key in seen:
+                    continue  # z. B. dasselbe Item in Alert- + Original-Sektion
+                seen.add(key)
+                all_scored.append({**it, "section": sec["title"]})
+    all_scored.sort(key=lambda x: x.get("score", 0), reverse=True)
+    return all_scored[:limit]
+
+
+def _stats_for(data_sections: list[dict], alert_count: int = 0) -> dict:
+    return {
+        "total_items": sum(len(s.get("items", [])) for s in data_sections),
+        "section_count": sum(
+            1 for s in data_sections
+            if s.get("lines") or s.get("commentary") or s.get("items")
+        ),
+        "alert_count": alert_count,
+    }
+
+
+def _run_single_section(key: str, cfg: dict, context: str, fb_prompt: str) -> dict:
+    """Nur EIN Modul neu ziehen und ins neueste Briefing mergen
+    (kein Telegram-Versand, keine anderen Module)."""
+    sources = _sources()
+    if key not in sources:
+        raise ValueError(f"Unbekanntes Modul: {key}")
+    try:
+        result = sources[key].fetch(cfg)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"[{key}] {exc}") from exc
+    if not result:
+        raise RuntimeError(f"[{key}] keine Daten geliefert")
+    data_section, _body = _process_section(result, cfg, context, fb_prompt)
+
+    dates = collect_briefings()
+    base = load_briefing(dates[0]) if dates else None
+    today = datetime.date.today().isoformat()
+    if base is None:
+        base = {
+            "date": today, "sources": {}, "sections": [],
+            "top_stories": [], "market_chart": [], "stats": {},
+        }
+    sections = base.get("sections", [])
+    for i, sec in enumerate(sections):
+        if sec.get("key") == key:
+            sections[i] = data_section
+            break
+    else:
+        sections.append(data_section)
+    base["sections"] = sections
+    base["sources"] = {**(base.get("sources") or {}), key: "ok"}
+    base["date"] = today
+    base["generated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+    base["top_stories"] = _top_stories(sections)
+    if key == "markets" and result.get("chart_data"):
+        base["market_chart"] = result["chart_data"]
+    base["stats"] = {
+        **(base.get("stats") or {}),
+        **_stats_for(sections, int((base.get("stats") or {}).get("alert_count", 0))),
+    }
+    json_path = _store_json(base)
+    print(f"[{key}] Einzel-Lauf fertig – JSON: {json_path}")
+    return base
+
+
+def run(only_section: str | None = None) -> dict:
     cfg = load_cfg()
     context = _context()
     fb_prompt = synthesize.build_feedback_prompt(db.load_feedback())
+    if only_section:
+        return _run_single_section(only_section, cfg, context, fb_prompt)
     modules_cfg = cfg.get("modules", {})
     today = datetime.date.today().isoformat()
 
@@ -158,59 +352,15 @@ def run() -> dict:
 
     # ==================== BRIEFING-RENDERING ====================
     section_bodies = []   # (titel, html-body) für Telegram/Archiv
-    data_sections = []    # strukturierte Daten für Web-UI
+    data_sections = []    # strukturierte Daten für Web-UI (gespeicherte Items)
     for sec in sections:
-        items = [i for i in sec.get("items", []) if passes_blocklist(i, cfg)]
-        items = dedupe(items)
-        items = db.filter_new(items, sec["key"])
-        scored = []
-        if items:
-            enriched = synthesize.enrich_items(items, context, fb_prompt, cfg)
-            enriched.sort(key=lambda x: x.get("ai_score", 50), reverse=True)
-            max_items = int(cfg.get("ai", {}).get("max_items_per_section", 8))
-            scored = enriched[:max_items]
-            db.mark_seen(items, sec["key"])
-
-        commentary = ""
-        if (
-            sec.get("comment")
-            and cfg.get("ai", {}).get("commentary", True)
-            and sec.get("lines")
-        ):
-            commentary = synthesize.commentate(sec["title"], sec["lines"], context)
-
-        body = render.section_body(sec, scored, commentary)
+        data_section, body = _process_section(sec, cfg, context, fb_prompt)
         if body:
             section_bodies.append((sec["title"], body))
-
-        data_sections.append(
-            {
-                "key": sec["key"],
-                "title": sec["title"],
-                "lines": sec.get("lines", []),
-                "commentary": commentary,
-                "items": [
-                    {
-                        "title": it.get("title", ""),
-                        "url": it.get("url", ""),
-                        "summary": it.get("ai_summary") or it.get("summary", ""),
-                        "score": it.get("ai_score", 50),
-                        "source": it.get("source", ""),
-                    }
-                    for it in scored
-                ],
-            }
-        )
+        data_sections.append(data_section)
 
     # ==================== TOP STORIES & CHARTS ====================
-    # Die 5 wichtigsten Items über alle Sektionen (nach KI-Score)
-    all_scored = []
-    for sec in data_sections:
-        for it in sec.get("items", []):
-            if it.get("score", 0) >= 30:  # Mindestrelevanz
-                all_scored.append({**it, "section": sec["title"]})
-    all_scored.sort(key=lambda x: x.get("score", 0), reverse=True)
-    top_stories = all_scored[:5]
+    top_stories = _top_stories(data_sections)
 
     # Chart-Daten: vom markets-Modul direkt mitgeliefert
     market_chart = []
@@ -220,9 +370,10 @@ def run() -> dict:
             break
 
     # ==================== ZUSAMMENFASSUNG ====================
-    total_items = sum(len(s.get("items", [])) for s in data_sections)
+    total_items = sum(len(s.get("items", [])) for s in data_sections)  # gespeichert
     full_html = render.briefing_html(section_bodies)
-    notify.send(full_html)
+    if section_bodies:  # keine leere Header-Nachricht an Telegram schicken
+        notify.send(full_html)
     render.archive(full_html)
 
     data = {
@@ -232,11 +383,7 @@ def run() -> dict:
         "sections": data_sections,
         "top_stories": top_stories,
         "market_chart": market_chart,
-        "stats": {
-            "total_items": total_items,
-            "section_count": len(data_sections),
-            "alert_count": len(alert_hits),
-        },
+        "stats": _stats_for(data_sections, len(alert_hits)),
     }
     json_path = _store_json(data)
     stats = ", ".join(f"{t}: ok" for t, _ in section_bodies) or "keine Sektionen"

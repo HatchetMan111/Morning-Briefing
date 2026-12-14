@@ -84,7 +84,10 @@ def enrich_items(items: list[dict], context: str, fb_prompt: str, cfg: dict) -> 
         return []
     if not ai_client.available():
         return [dict(it, ai_score=50, ai_summary="") for it in items]
-    batch_size = int(cfg.get("ai", {}).get("batch_size", 5))
+    ai_cfg = cfg.get("ai", {})
+    if "rate_limit_seconds" in ai_cfg:
+        ai_client.set_rate_limit(ai_cfg["rate_limit_seconds"])
+    batch_size = int(ai_cfg.get("batch_size", 5))
     out = []
     for batch in _chunks(items, batch_size):
         result = ai_client.generate_json(_build_prompt(batch, context, fb_prompt))

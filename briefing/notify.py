@@ -6,16 +6,27 @@ import requests
 
 def _chunk(text: str, limit: int = 3800) -> list[str]:
     parts, current = [], ""
+
+    def flush():
+        nonlocal current
+        if current:
+            parts.append(current)
+            current = ""
+
     for para in text.split("\n\n"):
+        # Auch einzelne Riesen-Absaetze hart stueckeln, sonst schlaegt
+        # Telegram mit HTTP 400 fehl (Nachrichtenlimit 4096 Zeichen).
+        while len(para) > limit:
+            flush()
+            parts.append(para[:limit])
+            para = para[limit:]
         candidate = f"{current}\n\n{para}" if current else para
         if len(candidate) <= limit:
             current = candidate
         else:
-            if current:
-                parts.append(current)
+            flush()
             current = para
-    if current:
-        parts.append(current)
+    flush()
     return parts or [text]
 
 

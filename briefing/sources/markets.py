@@ -34,10 +34,11 @@ NDX_MEGA = {
 }
 
 
-def _index_line(label: str, ticker: str) -> str:
+def _index_line(label: str, ticker: str):
+    """(Textzeile, Chart-Datensatz|None) – strukturiert statt Zeile parsen."""
     hist = yf.Ticker(ticker).history(period="5d")
     if len(hist) < 2:
-        return ""
+        return "", None
     last, prev = hist["Close"].iloc[-1], hist["Close"].iloc[-2]
     pct = (last / prev - 1) * 100
 
@@ -49,7 +50,9 @@ def _index_line(label: str, ticker: str) -> str:
         pass
 
     arrow = "▲" if pct >= 0 else "▼"
-    return f"{label}: {last:,.2f} ({arrow} {pct:+.2f} %)"
+    line = f"{label}: {last:,.2f} ({arrow} {pct:+.2f} %)"
+    chart = {"label": label, "value": f"{last:,.2f}", "pct": round(float(pct), 2)}
+    return line, chart
 
 
 def _constituent_lines(label: str, mapping: dict) -> list[str]:
@@ -82,21 +85,11 @@ def fetch(cfg: dict) -> dict:
     chart_data = []  # strukturierte Daten für Frontend-Balkendiagramm
     for ix in cfg["markets"]["indices"]:
         try:
-            line = _index_line(ix["label"], ix["ticker"])
+            line, chart = _index_line(ix["label"], ix["ticker"])
             if line:
                 lines.append(line)
-                # Strukturierte Daten für Chart mitschicken
-                import re as _re
-                m = _re.search(r"([\d.,]+)\s*\((.)\s*([+-][\d.,]+)", line)
-                if m:
-                    chart_data.append({
-                        "label": ix["label"],
-                        "value": m.group(1),
-                        "arrow": m.group(2),
-                        "pct": float(
-                            m.group(3).replace("\xa0", "").replace(",", ".")
-                        ),
-                    })
+                if chart:
+                    chart_data.append(chart)
         except Exception as exc:  # noqa: BLE001
             print(f"[markets] {ix['label']}: {exc}")
     for label, mapping in (

@@ -1,7 +1,9 @@
-"""Scheduler: einmalig (--once) oder taeglich zur konfigurierten Zeit laufen.
+"""CLI-Starter: einmalig (--once) oder taeglich zu den konfigurierten
+Zeiten laufen (config.yaml: run.times, z. B. ["09:00", "18:00"];
+Legacy: run.time). Der Web-Server nutzt server/scheduler.py.
 
-Der Container startet mit einem sofortigen Lauf (damit du beim ersten
-Start direkt ein Briefing bekommst) und wartet dann auf 04:30 (config.yaml).
+Beim Start ohne --once laeuft sofort ein Briefing (damit du beim ersten
+Start direkt eins bekommst), danach wird auf den naechsten Slot gewartet.
 """
 import argparse
 import datetime
@@ -21,11 +23,18 @@ ROOT = pathlib.Path(__file__).resolve().parent
 
 def seconds_until(cfg_time: str, tz: ZoneInfo) -> float:
     now = datetime.datetime.now(tz)
-    hh, mm = (int(x) for x in cfg_time.split(":"))
+    hh, mm = (int(x) for x in str(cfg_time).split(":")[:2])
     target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if target <= now:
         target += datetime.timedelta(days=1)
     return (target - now).total_seconds()
+
+
+def configured_times(cfg: dict) -> list[str]:
+    """run.times (Liste) oder run.time (Legacy) – nie KeyError."""
+    run_cfg = cfg.get("run") or {}
+    times = run_cfg.get("times") or ([run_cfg["time"]] if "time" in run_cfg else [])
+    return [str(t) for t in times] or ["09:00"]
 
 
 def main():
@@ -35,8 +44,8 @@ def main():
     args = parser.parse_args()
 
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
-    tz = ZoneInfo(cfg["run"]["timezone"])
-    run_time = cfg["run"]["time"]
+    tz = ZoneInfo((cfg.get("run") or {}).get("timezone", "Europe/Berlin"))
+    times = configured_times(cfg)
 
     while True:
         try:
@@ -45,8 +54,8 @@ def main():
             print(f"Lauf-Fehler: {exc}")
         if args.once:
             break
-        wait = seconds_until(run_time, tz)
-        print(f"Nächster Lauf um {run_time} (in {wait / 3600:.1f} h)")
+        wait = min(seconds_until(t, tz) for t in times)
+        print(f"Nächster Lauf {', '.join(times)} (in {wait / 3600:.1f} h)")
         time.sleep(max(wait, 60))
 
 

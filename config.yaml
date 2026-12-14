@@ -143,12 +143,15 @@ ai:
   model: "gemini-2.0-flash"
   rate_limit_seconds: 5      # Abstand zwischen API-Calls (Free-Tier schonen)
   batch_size: 5              # Items pro API-Call
-  max_items_per_section: 8   # wie viele Items maximal je Abschnitt ins Briefing
+  max_items_per_section: 8   # wie viele Items maximal je Abschnitt ins Briefing (Telegram)
+  stored_items_per_section: 15  # wie viele im Web-UI/Archiv gespeichert bleiben (filtern geht bis hierher)
+  section_limits: {}         # optional pro Sektion überschreiben, z. B. {local_news: 5, ai_news: 12}
   commentary: true           # KI-Kommentar für Marktdaten/Kalender
 
 # ---------- Filter ----------
 filters:
   blocked_keywords: []       # z. B. ["Werbung", "Gewinnspiel"]
+  boosted_keywords: []       # z. B. ["Homelab", "Server"] – +15 Score vor der Sortierung
 
 telegram:
   enabled: true              # Token + Chat-ID stehen in .env

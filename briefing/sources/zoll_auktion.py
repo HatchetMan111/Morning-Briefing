@@ -25,7 +25,8 @@ def _parse_tile(tile) -> dict | None:
         return None
 
     title = h4.get_text(strip=True)
-    url = BASE + link.get("href", "")
+    href = link.get("href", "")
+    url = href if href.startswith("http") else BASE + href
 
     location, time_left, bids, price = "", "", "", ""
     for li in tile.select("ul[aria-label='Auktionsdetails'] > li"):

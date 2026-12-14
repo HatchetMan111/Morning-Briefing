@@ -6,6 +6,8 @@ Flow:
 3. Neue Treffer (noch nie gefeuert) -> Alert-Liste + Telegram-Push
 4. Treffer landen zusaetzlich als eigener Abschnitt im Briefing
 """
+import html
+
 from briefing import db
 from briefing.sources._util import dedupe
 
@@ -60,10 +62,12 @@ def format_alert_notification(hits: list[dict]) -> str:
     lines = ["🔔 <b>ALERT</b> – deine Suchbegriffe wurden gefunden:", ""]
     for hit in hits:
         it = hit["item"]
-        url = it.get("url", "")
-        title = it.get("title", "")[:150]
-        summary = it.get("summary", "")[:150]
-        term = hit["alert_term"]
+        # Gescrapte Inhalte escapen – sonst lehnt Telegram die Nachricht
+        # wegen ungueltigem HTML kommentarlos ab.
+        url = html.escape(it.get("url", ""), quote=True)
+        title = html.escape(it.get("title", "")[:150])
+        summary = html.escape(it.get("summary", "")[:150])
+        term = html.escape(hit["alert_term"])
         line = f"🔍 <b>{term}</b>: "
         if url:
             line += f"<a href='{url}'>{title}</a>"

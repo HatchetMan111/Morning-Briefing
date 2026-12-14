@@ -13,6 +13,15 @@ RATE_LIMIT_SECONDS = 3.0
 _last_call = 0.0
 
 
+def set_rate_limit(seconds: float):
+    """Abstand zwischen API-Calls setzen (aus config.yaml ai.rate_limit_seconds)."""
+    global RATE_LIMIT_SECONDS
+    try:
+        RATE_LIMIT_SECONDS = max(0.0, min(float(seconds), 60.0))
+    except (TypeError, ValueError):
+        pass
+
+
 def _throttle():
     global _last_call
     elapsed = time.time() - _last_call
@@ -160,7 +169,12 @@ def generate_json(prompt: str, max_tokens: int = 3072) -> dict:
         return {}
     if text.startswith("```"):
         text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    # Robust: falls das Modell Prosa um das JSON herum schreibt,
+    # den ersten {...}-Block extrahieren statt alles zu verwerfen.
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return {}
     try:
-        return json.loads(text)
+        return json.loads(text[start:end + 1])
     except json.JSONDecodeError:
         return {}

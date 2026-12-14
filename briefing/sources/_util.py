@@ -26,6 +26,7 @@ def gn_feed(query: str) -> list[dict]:
         + "&hl=de&gl=DE&ceid=DE:de"
     )
     resp = requests.get(url, headers=UA, timeout=25)
+    resp.raise_for_status()  # 429/500 nicht still als "keine News" tarnen
     fp = feedparser.parse(resp.content)
     out = []
     for entry in fp.entries:

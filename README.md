@@ -121,8 +121,11 @@ Alles in `config.yaml` (per Web-UI oder direkt im CT unter
 `/opt/morning-briefing/config.yaml`):
 
 - `region.towns` – Orte für Lokal-Module (Standard: Creglingen + ~50 km)
-- `run.time` – tägliche Laufzeit (Standard 04:30; **genau 1 Lauf/Tag**, auch
-  über Neustarts hinweg)
+- `run.times` – tägliche Laufzeiten (Standard `09:00` + `18:00`; Legacy
+  `run.time` wird weiter unterstützt) – der Scheduler startet je Slot genau
+  einen Lauf, auch über Neustarts hinweg. Fehlgeschlagene Slots werden
+  frühestens nach 30 Minuten erneut versucht (kein Minuten-Hammer)`
+
 - `modules` – an/aus + Reihenfolge
 - `profile/context.md` – Interessenprofil für die KI-Bewertung
 
